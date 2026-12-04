@@ -36,6 +36,8 @@ object EventTypes {
     const val FEEDBACK_SENT = "feedback_sent"
     const val TAILOR_LIMIT_REACHED = "tailor_limit_reached"
     const val PRO_INTEREST = "pro_interest"
+    /** The user created an access token for an AI assistant (MCP). */
+    const val MCP_CONNECTED = "mcp_connected"
     /** Audit trail: an admin opened a user's activity. Recorded against the admin. */
     const val ADMIN_VIEWED_USER = "admin_viewed_user"
 

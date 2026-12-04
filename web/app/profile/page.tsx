@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ExtensionConnect } from "@/components/ExtensionConnect";
+import { McpConnect } from "@/components/McpConnect";
 import { AppHeader } from "@/components/AppHeader";
 import { PreferencesForm } from "@/components/PreferencesForm";
 import { Problems } from "@/components/Problems";
@@ -136,6 +137,8 @@ export default function ProfilePage() {
             </section>
 
             <ExtensionConnect />
+
+            <McpConnect />
 
             <section className="card stack">
               <h2>Resume</h2>

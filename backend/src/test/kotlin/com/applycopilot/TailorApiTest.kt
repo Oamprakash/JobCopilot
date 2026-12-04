@@ -28,6 +28,9 @@ import com.applycopilot.api.TrackerResponse
 import com.applycopilot.api.TrackerUpdateRequest
 import com.applycopilot.api.UsageDto
 import com.applycopilot.api.VerifyRequest
+import com.applycopilot.api.CreateMcpTokenRequest
+import com.applycopilot.api.CreatedMcpTokenResponse
+import com.applycopilot.api.McpTokensResponse
 import com.applycopilot.auth.ConsoleMailer
 import com.applycopilot.config.AppConfig
 import com.applycopilot.core.Preferences
@@ -66,6 +69,11 @@ import io.ktor.server.testing.testApplication
 import java.nio.file.Files
 import java.time.Duration
 import java.time.Instant
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -462,5 +470,106 @@ class TailorApiTest {
         assertTrue("Kotlin Multiplatform" in prep.gaps)
 
         assertEquals(prep, client.get("/tracker/$jobId/prep").body<InterviewPrepResponse>().prep)
+    }
+
+    // ---- AI assistants (MCP) ----------------------------------------------------------------------
+
+    private suspend fun HttpClient.mcp(token: String?, body: String) = post("/mcp") {
+        token?.let { bearerAuth(it) }
+        setBody(TextContent(body, ContentType.Application.Json))
+    }
+
+    private suspend fun HttpClient.rpc(token: String, method: String, params: String = "{}"): JsonObject {
+        val response = mcp(token, """{"jsonrpc":"2.0","id":1,"method":"$method","params":$params}""")
+        assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+        return Json.parseToJsonElement(response.bodyAsText()).jsonObject
+    }
+
+    /** Calls a tool; returns its text and whether it's a tool error. */
+    private suspend fun HttpClient.tool(token: String, name: String, args: String = "{}"): Pair<String, Boolean> {
+        val result = rpc(token, "tools/call", """{"name":"$name","arguments":$args}""")["result"]!!.jsonObject
+        return result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content to (result["isError"]?.jsonPrimitive?.content == "true")
+    }
+
+    @Test
+    fun aiAssistantsUseTheUsersOwnDataThroughMcp() = withApp {
+        val client = newClient()
+        val jobId = client.onboardAndFeed().getValue("Senior Android Engineer")
+        val assistant = createClient { }
+
+        // No token, or a made-up one: 401 with a Bearer challenge. GET has no stream: 405.
+        val anonymous = assistant.mcp(null, """{"jsonrpc":"2.0","id":1,"method":"ping"}""")
+        assertEquals(HttpStatusCode.Unauthorized, anonymous.status)
+        assertTrue(anonymous.headers[HttpHeaders.WWWAuthenticate]!!.startsWith("Bearer"))
+        assertEquals(HttpStatusCode.Unauthorized, assistant.mcp("ta_" + "x".repeat(43), "{}").status)
+        assertEquals(HttpStatusCode.MethodNotAllowed, assistant.get("/mcp").status)
+
+        // The profile page creates a token, shown once; only its label and dates are listed afterwards.
+        val before = client.get("/mcp-tokens").body<McpTokensResponse>()
+        assertEquals(emptyList(), before.tokens)
+        assertTrue(before.endpoint.endsWith("/api/mcp"))
+        val created = client.post("/mcp-tokens") { contentType(ContentType.Application.Json); setBody(CreateMcpTokenRequest("Claude")) }
+            .body<CreatedMcpTokenResponse>()
+        val token = created.token
+        assertTrue(token.startsWith("ta_"))
+        assertEquals(listOf("Claude"), client.get("/mcp-tokens").body<McpTokensResponse>().tokens.map { it.label })
+        assertFalse(client.get("/mcp-tokens").bodyAsText().contains(token), "the token is never shown again")
+
+        // Handshake.
+        val init = assistant.rpc(token, "initialize", """{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}""")
+        assertEquals("trulyapply", init["result"]!!.jsonObject["serverInfo"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+        assertEquals(HttpStatusCode.Accepted, assistant.mcp(token, """{"jsonrpc":"2.0","method":"notifications/initialized"}""").status)
+        val tools = assistant.rpc(token, "tools/list")["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertEquals(
+            listOf("get_matches", "get_job", "set_match_status", "tailor_application", "get_tracker", "update_tracker", "interview_prep"),
+            tools,
+        )
+
+        // Matches and job details.
+        val (matches, _) = assistant.tool(token, "get_matches")
+        assertTrue(matches.contains("Senior Android Engineer at Acme") && matches.contains("job_id: $jobId"), matches)
+        val (job, jobError) = assistant.tool(token, "get_job", """{"job_id":"$jobId"}""")
+        assertFalse(jobError, job)
+        assertTrue(job.contains("Apply at: https://") && job.contains("Application: not tailored yet"), job)
+        assertTrue(assistant.tool(token, "get_job", """{"job_id":"nope"}""").second)
+
+        // Tailoring goes through the same service and guard; the user reviews it in the app.
+        val (draft, draftError) = assistant.tool(token, "tailor_application", """{"job_id":"$jobId"}""")
+        assertFalse(draftError, draft)
+        assertTrue(draft.contains("/apply/$jobId") && draft.contains("Cover letter:"), draft)
+        assertEquals("draft", client.get("/applications/$jobId").body<ApplicationDto>().status)
+
+        // Tracker: applied sets today and a follow-up; notes are kept.
+        assistant.tool(token, "update_tracker", """{"job_id":"$jobId","stage":"applied"}""")
+        val (noted, _) = assistant.tool(token, "update_tracker", """{"job_id":"$jobId","note":"Spoke to the recruiter"}""")
+        assertTrue(noted.contains("APPLIED") && noted.contains("Follow up:") && noted.contains("Spoke to the recruiter"), noted)
+        assertTrue(assistant.tool(token, "update_tracker", """{"job_id":"$jobId"}""").second, "nothing to update is an error")
+        val tracked = client.get("/tracker").body<TrackerResponse>().items.single()
+        assertEquals("applied", tracked.stage)
+        assertTrue(tracked.notes.endsWith("Spoke to the recruiter"))
+        assertTrue(assistant.tool(token, "get_tracker", """{"stage":"applied"}""").first.contains("job_id: $jobId"))
+
+        // Skipping a match, and interview prep from the user's own bullets.
+        assertEquals("Moved to skipped.", assistant.tool(token, "set_match_status", """{"job_id":"$jobId","status":"skipped"}""").first)
+        assertEquals(listOf(jobId), client.get("/feed?status=skipped").body<FeedResponse>().jobs.map { it.jobId })
+        val (prep, prepError) = assistant.tool(token, "interview_prep", """{"job_id":"$jobId"}""")
+        assertFalse(prepError, prep)
+        val ownBullets = listOf("Lead a team of 20+ Android engineers across 4 apps", "Built Jetpack Compose UI with a shared design system")
+        assertTrue(prep.startsWith("1. ") && ownBullets.any { prep.contains(it) }, prep)
+
+        // Another user's assistant sees none of it.
+        val other = newClient()
+        val link = other.post("/auth/magic-link") { contentType(ContentType.Application.Json); setBody(MagicLinkRequest("other@example.com")) }
+            .body<MagicLinkResponse>().devLink!!
+        other.post("/auth/verify") { contentType(ContentType.Application.Json); setBody(VerifyRequest(link.substringAfter("token="))) }
+        val otherToken = other.post("/mcp-tokens").body<CreatedMcpTokenResponse>().token
+        assertTrue(assistant.tool(otherToken, "get_matches").first.contains("hasn't set up"))
+        val (peek, peekError) = assistant.tool(otherToken, "get_job", """{"job_id":"$jobId"}""")
+        assertTrue(peekError && peek.startsWith("No job"), peek)
+
+        // Removing the connection cuts the assistant off.
+        assertEquals(HttpStatusCode.OK, client.delete("/mcp-tokens/${created.info.id}").status)
+        assertEquals(HttpStatusCode.Unauthorized, assistant.mcp(token, """{"jsonrpc":"2.0","id":1,"method":"ping"}""").status)
+        assertEquals(emptyList(), client.get("/mcp-tokens").body<McpTokensResponse>().tokens)
     }
 }

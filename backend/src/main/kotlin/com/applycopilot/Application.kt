@@ -9,6 +9,9 @@ import com.applycopilot.api.waitlistAdminRoutes
 import com.applycopilot.api.waitlistPublicRoutes
 import com.applycopilot.jobs.FollowUpReminders
 import com.applycopilot.api.extensionRoutes
+import com.applycopilot.api.mcpRoutes
+import com.applycopilot.api.mcpTokenRoutes
+import com.applycopilot.mcp.TrulyApplyTools
 import com.applycopilot.api.extensionPairingRoutes
 import com.applycopilot.api.trackerRoutes
 import com.applycopilot.api.adminDashboardRoutes
@@ -112,6 +115,8 @@ fun Application.module(deps: Deps) {
         authRoutes(deps)
         // The browser extension authenticates with its own bearer token, not the session cookie.
         extensionRoutes(deps)
+        // AI assistants (MCP clients) authenticate with their own bearer token too.
+        mcpRoutes(deps, TrulyApplyTools.server(deps) { msg, e -> this@module.environment.log.warn(msg, e) })
         // The daily email's unsubscribe link works without signing in; it's signed per user instead.
         digestRoutes(deps)
         waitlistPublicRoutes(deps)
@@ -129,6 +134,7 @@ fun Application.module(deps: Deps) {
             waitlistAdminRoutes(deps)
             trackerRoutes(deps)
             extensionPairingRoutes(deps)
+            mcpTokenRoutes(deps)
         }
     }
 
