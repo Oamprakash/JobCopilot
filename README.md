@@ -2,7 +2,7 @@
 
 AI job-application copilot: finds well-matched jobs, tailors each application, and autofills forms, while the user always clicks Submit.
 
-Built so far: **Phase 1 (Foundation)**: sign-in, resume parsing, the master profile and preferences. **Phase 2 (Job feed)**: board ingestion, matching and the daily feed. **Phase 3 (Tailoring)**: a tailored resume, cover letter and screening answers per job, with a claim guardrail and a review screen. **Phase 4 (Extension and tracker)**: a Chrome extension that fills application forms and saves jobs from any page, and an application tracker with follow-up reminders. **Phase 5 (Engagement)**: a daily match email and interview prep.
+Built so far: **Phase 1 (Foundation)**: sign-in, resume parsing, the master profile and preferences. **Phase 2 (Job feed)**: board ingestion, matching and the daily feed. **Phase 3 (Tailoring)**: a tailored resume, cover letter and screening answers per job, with a claim guardrail and a review screen. **Phase 4 (Extension and tracker)**: a Chrome extension that fills application forms and saves jobs from any page, and an application tracker with follow-up reminders. **Phase 5 (Engagement)**: a daily match email and interview prep. **AI assistants (MCP)**: an MCP server so Claude Code, Cursor, VS Code and other assistants can work with a user's matches, applications and tracker.
 
 ```
 backend/   Kotlin + Ktor API, Postgres (Flyway), resume parsing (PDFBox, POI, Claude API)
@@ -73,6 +73,15 @@ Adding a board: `POST /api/admin/companies {"name":"Acme","ats":"greenhouse","bo
 | Daily match email | Each morning (`DIGEST_HOUR`, default 8, in `DIGEST_TIMEZONE`, default Asia/Kolkata) every user with a profile gets up to 5 of their best new matches (score `DIGEST_MIN_SCORE`+, default 55) scored since their last email. The best one leads: in the subject ("86 fit · Senior Android Engineer at Flipkart + 3 more") and as a large card with a **Tailor this one** button; the rest follow with a link to all of them. No strong new matches, no email. On by default; off under Preferences or with the one-click unsubscribe link (signed per user; `List-Unsubscribe` headers for mail apps). Checked hourly, so a restart never sends twice. |
 | Feedback | **Feedback** in the header on every signed-in page: pick a kind (something's broken, an idea, something I like, other), write a message, send. The page it came from is attached (our own path only). Admin → **Feedback** lists it newest first with the sender (linked to their activity), filterable by New, with Mark done. Stored in `feedback` (V14), deleted with the account. |
 | Interview prep | Tracker → **Interview prep** on an applied or interviewing job: up to 10 likely questions (about you, the job's skills, gaps, leadership, the company), each with why it's asked, a tip, and talking points that are your own resume bullets, word for word. Skills the job asks for that your profile lacks are listed so you can prepare an honest answer. Uses Claude when `ANTHROPIC_API_KEY` is set (rule-based otherwise or on failure); whatever Claude writes passes the same claim guard as tailoring. 10 a day per user. |
+
+## AI assistants (MCP server)
+
+| Area | What it does |
+| --- | --- |
+| Endpoint | `POST /mcp` on the API, reached as `{WEB_BASE_URL}/api/mcp` through the web app's proxy. [Model Context Protocol](https://modelcontextprotocol.io) over Streamable HTTP, stateless: one JSON-RPC message per POST, one JSON reply, notifications get 202; GET and DELETE get 405 (no stream, no sessions). Protocol versions 2024-11-05 to 2025-11-25. The protocol layer (`mcp/McpServer.kt`) has no Ktor or database code and is unit-tested on its own. |
+| Connecting | Profile → **AI assistants** → name the connection → **Connect an assistant** shows a token (`ta_…`) once, with a ready Claude Code command and a Cursor / VS Code config. The assistant sends it as `Authorization: Bearer …`. Only the hash is stored (`mcp_tokens`, V22); up to 5 per user, each listed with when it was last used, each removable. Deleting the account removes them. Assistants that only support OAuth (the claude.ai and ChatGPT connector screens) can't connect yet. |
+| Tools | `get_matches` (feed by tab, score floor, limit), `get_job` (description, apply link, score, application and tracker state), `set_match_status` (save / skip / restore), `tailor_application` (same service, claim guard and free-plan limit as the web app; the user reviews and approves at `/apply/{jobId}`), `get_tracker` (by stage or follow-ups due), `update_tracker` (stage, follow-up in N days, dated notes; `applied` sets the applied date and a follow-up a week out), `interview_prep` (saved prep, or new prep within the daily limit). |
+| Boundaries | A token sees only its user's data: job tools work only on jobs the user has a match, application or tracker entry for. Nothing submits an application, and sensitive questions stay unanswered exactly as in the web app. The app's own errors (no profile yet, free limit reached) go back to the assistant as readable tool errors; unexpected ones are logged and reported generically. Actions are recorded as the usual events with `"via": "mcp"`, plus `mcp_connected` when a token is made. |
 
 ### Install the extension
 
@@ -176,6 +185,8 @@ All routes except `/health` and `/auth/*` need the session cookie. In the browse
 | GET/POST | `/digest/unsubscribe?u=&t=` | one-click unsubscribe from the daily match email (no sign-in; signed link) |
 | GET/POST/DELETE | `/extension`, `/extension/pair-code` | extension status, a pairing code, disconnect all |
 | | `/ext/*` | the extension's API (bearer token): `pair`, `me`, `autofill?url=&jobId=`, `applications/{jobId}/resume.pdf`, `save`, `applied` |
+| GET/POST/DELETE | `/mcp-tokens`, `/mcp-tokens/{id}` | AI-assistant connections: list (with the MCP URL), create (token shown once), remove |
+| POST | `/mcp` | the MCP server (bearer `ta_…` token): `initialize`, `ping`, `tools/list`, `tools/call` |
 | POST | `/events` | `{type: "job_opened"\|"apply_clicked", jobId}`: link clicks the browser reports |
 | PUT | `/admin/companies/{id}/active` | `{active}` (admins) |
 | POST | `/feedback` | `{kind: idea\|problem\|praise\|other, message, page?}` from the header's Feedback button (20 a day per user) |

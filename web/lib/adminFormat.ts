@@ -24,6 +24,7 @@ export const eventLabels: Record<string, string> = {
   digest_unsubscribed: "Daily email unsubscribes",
   interview_prep: "Interview preps",
   feedback_sent: "Feedback sent",
+  mcp_connected: "AI assistants connected",
 };
 
 export const funnelLabels: [string, string][] = [
@@ -76,6 +77,8 @@ export function describe(e: AdminEvent): string {
       return `Went to the application page for ${job}`;
     case "extension_connected":
       return "Connected the browser extension";
+    case "mcp_connected":
+      return "Connected an AI assistant";
     case "extension_autofill":
       return d.matched ? `Autofilled the form for ${job} with the extension` : "Used the extension's autofill with profile details only";
     case "job_saved_from_page":

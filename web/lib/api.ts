@@ -345,6 +345,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** An AI assistant's connection to the MCP server. The token itself is shown once, when created. */
+export type McpToken = { id: string; label: string; createdAt: string; lastUsedAt: string | null };
+export type McpTokens = { tokens: McpToken[]; endpoint: string; max: number };
+
 const json = (body: unknown) => JSON.stringify(body);
 
 export const api = {
@@ -419,6 +423,11 @@ export const api = {
   extensionStatus: () => request<{ connected: number }>("/extension"),
   extensionPairCode: () => request<{ code: string; expiresAt: string }>("/extension/pair-code", { method: "POST" }),
   extensionDisconnect: () => request<{ ok: boolean }>("/extension", { method: "DELETE" }),
+
+  mcpTokens: () => request<McpTokens>("/mcp-tokens"),
+  createMcpToken: (label: string) =>
+    request<{ token: string; info: McpToken; endpoint: string }>("/mcp-tokens", { method: "POST", body: json({ label }) }),
+  revokeMcpToken: (id: string) => request<{ ok: boolean }>(`/mcp-tokens/${id}`, { method: "DELETE" }),
 
   adminOverview: (days: number) => request<AdminOverview>(`/admin/overview?days=${days}`),
   adminUsers: (q: string, offset = 0) =>
